@@ -50,6 +50,10 @@ When embedding files, the following settings can be added as `![[file.ext|settin
 Note that with spin/animation enabled, `camPos` will not work, and `camLookAt` may not have the desired behavior, because the camera moves around.
 Additionally, 3d objects that are loaded in are placed on `(0, 0, 0)` and scaled to fit in a unit cube.
 
+3D models pause rendering outside the viewport or while their document is hidden.
+Models with `spin=false` render when loaded, resized, or revealed, including when
+their textures finish loading; they do not run a continuous rendering loop.
+
 **`.ai` files**:
 
 - `scale=number`, will override the default setting for `.ai` file scaling. High values might cause high loading time.

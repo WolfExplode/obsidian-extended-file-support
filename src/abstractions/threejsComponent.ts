@@ -1,6 +1,7 @@
 import { AltTextParsed, ExtensionComponent } from "src/extensionComponent";
 import { ExtensionView } from "src/extensionView";
 import * as THREE from 'three';
+import { ModelRenderScheduler } from './modelRenderScheduler';
 
 export const VIEW_TYPE_OBJ = "extended-file-support-obj";
 
@@ -11,8 +12,45 @@ export abstract class ThreeJSComponent extends ExtensionComponent {
 	spin: boolean;
 	camLookAt: THREE.Vector3;
 	camPos: THREE.Vector3;
+	private renderScheduler?: ModelRenderScheduler;
+	private intersectionObserver?: IntersectionObserver;
+	private removeVisibilityListener?: () => void;
 
-	abstract loadModel(resource: string): void;
+	abstract loadModel(resource: string, scene: THREE.Scene): void;
+
+	protected createModelLoadingManager(scene: THREE.Scene): THREE.LoadingManager {
+		return new THREE.LoadingManager(() => {
+			// Texture loading can finish after the model callback, including with spin=false.
+			if (this.scene === scene) this.renderScheduler?.invalidate();
+		});
+	}
+
+	/** Ignore a loader completing for a closed view or an older file revision. */
+	protected addLoadedModel(scene: THREE.Scene, model: THREE.Object3D): void {
+		if (this.scene !== scene) {
+			this.disposeModel(model);
+			return;
+		}
+		scene.add(model);
+		this.renderScheduler?.invalidate();
+	}
+
+	private disposeModel(model: THREE.Object3D): void {
+		const geometries = new Set<THREE.BufferGeometry>();
+		const materials = new Set<THREE.Material>();
+		const textures = new Set<THREE.Texture>();
+		model.traverse(object => {
+			if (!(object instanceof THREE.Mesh)) return;
+			geometries.add(object.geometry);
+			for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
+				materials.add(material);
+				for (const value of Object.values(material)) if (value instanceof THREE.Texture) textures.add(value);
+			}
+		});
+		textures.forEach(texture => texture.dispose());
+		materials.forEach(material => material.dispose());
+		geometries.forEach(geometry => geometry.dispose());
+	}
 
 	parseLinkText(settings: AltTextParsed): void {
 		//#region spin
@@ -57,18 +95,22 @@ export abstract class ThreeJSComponent extends ExtensionComponent {
 	}
 
 	async loadFile(): Promise<void> {
+		this.cleanup();
 		this.scene = new THREE.Scene();
+		const scene = this.scene;
+		const doc = this.contentEl.ownerDocument;
+		const win = doc.defaultView as Window & typeof globalThis;
 
 		// Subtract 1 to remove the scrollbar...
 		let width = this.width ?? this.contentEl.innerWidth - 1;
 		width = width > 0 ? width : 1;
-		const height = this.height ?? width;
+		const height = Math.max(1, this.height ?? width);
 
-		this.renderer = new THREE.WebGLRenderer();
+		this.renderer = new THREE.WebGLRenderer({ canvas: doc.createElement('canvas') });
 		this.renderer.setSize(width, height);
 		this.renderer.setClearColor(0x000000, 0); 
 
-		const camera = new THREE.PerspectiveCamera(75, 1, 0.1, 1000 );
+		const camera = new THREE.PerspectiveCamera(75, width / height, 0.1, 1000 );
 		camera.position.set(this.camPos.x, this.camPos.y, this.camPos.z);
 		camera.lookAt(this.camLookAt);
 
@@ -82,8 +124,6 @@ export abstract class ThreeJSComponent extends ExtensionComponent {
 
 		const resource = this.plugin.app.vault.getResourcePath(this.file);
 
-		this.loadModel(resource);
-
 		this.contentEl.empty();
 		this.contentEl.removeClass("extended-file-loading");
 		this.contentEl.append(this.renderer.domElement);
@@ -91,38 +131,62 @@ export abstract class ThreeJSComponent extends ExtensionComponent {
 		let angle = 0;
 		const radius = 1;
 
-		this.renderer.setAnimationLoop(() => {
-			if (this.scene && this.renderer) {
-				if (this.spin) {
-					angle += 0.01;
-					camera.position.x = radius * Math.cos(angle);
-					camera.position.z = radius * Math.sin(angle);
-					
-					camera.lookAt(this.camLookAt);
+		this.renderScheduler = new ModelRenderScheduler(
+			callback => win.requestAnimationFrame(callback),
+			id => win.cancelAnimationFrame(id),
+			() => {
+				if (this.scene && this.renderer) {
+					if (this.spin) {
+						angle += 0.01;
+						camera.position.x = radius * Math.cos(angle);
+						camera.position.z = radius * Math.sin(angle);
+						camera.lookAt(this.camLookAt);
+					}
+					this.renderer.render(this.scene, camera);
 				}
+			},
+			() => this.spin,
+		);
 
-				this.renderer.render(this.scene, camera);
-			}
+		let intersecting = false;
+		const updateVisibility = () => this.renderScheduler?.setVisible(
+			intersecting && doc.visibilityState === 'visible',
+		);
+		this.intersectionObserver = new win.IntersectionObserver(entries => {
+			intersecting = entries.some(entry => entry.isIntersecting && entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0);
+			updateVisibility();
 		});
+		this.intersectionObserver.observe(this.renderer.domElement);
+		doc.addEventListener('visibilitychange', updateVisibility);
+		this.removeVisibilityListener = () => doc.removeEventListener('visibilitychange', updateVisibility);
 
-		this.resizeObserver = new ResizeObserver(() => {
+		this.resizeObserver = new win.ResizeObserver(() => {
 			if (!this.width) {
-				const width = this.contentEl.innerWidth - 1;	
-				this.renderer?.setSize(width, width);
+				const width = Math.max(1, this.contentEl.innerWidth - 1);
+				const height = Math.max(1, this.height ?? width);
+				this.renderer?.setSize(width, height);
+				camera.aspect = width / height;
 			}
 			camera.updateProjectionMatrix();
+			this.renderScheduler?.invalidate();
 		});
 
 		this.resizeObserver.observe(this.contentEl);
+		this.loadModel(resource, scene);
 	}
 
 	cleanup(): void {
-		this.renderer?.setAnimationLoop(null);
+		this.renderScheduler?.dispose();
+		this.renderScheduler = undefined;
+		this.intersectionObserver?.disconnect();
+		this.intersectionObserver = undefined;
+		this.removeVisibilityListener?.();
+		this.removeVisibilityListener = undefined;
 		this.renderer?.dispose();
+		this.renderer = undefined;
 
-		if (this.scene)	while (this.scene.children.length > 0) {
-			this.scene.remove(this.scene.children[0]);
-		}
+		if (this.scene) this.disposeModel(this.scene);
+		this.scene = undefined;
 
 		if (this.resizeObserver) {
 			this.resizeObserver.disconnect();

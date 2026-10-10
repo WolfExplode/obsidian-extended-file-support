@@ -6,8 +6,8 @@ import { ExtensionComponent } from "src/extensionComponent";
 export const VIEW_TYPE_STL = "extended-file-support-STL";
 
 export class STLComponent extends ThreeJSComponent {
-	loadModel(resource: string): void {
-		const loader = new STLLoader();
+	loadModel(resource: string, scene: THREE.Scene): void {
+		const loader = new STLLoader(this.createModelLoadingManager(scene));
 		loader.load(resource, (stl) => {
 			const material = new THREE.MeshPhongMaterial({ color: 0x808080, specular: 0x111111, shininess: 100 });
 
@@ -23,7 +23,7 @@ export class STLComponent extends ThreeJSComponent {
 			this.scaleGroup(group);
 			this.centerGroup(group);
 
-			this.scene?.add(group);
+			this.addLoadedModel(scene, group);
 		})
 	}
 }
