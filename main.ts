@@ -3,15 +3,18 @@ import { EXTENSION_REGISTRY } from 'src/extensionsRegistry';
 import { DEFAULT_SETTINGS, ExtendedFileSupportSettings } from 'src/settings';
 import { EmbedRegistry } from 'obsidian-typings';
 import { ImageDecodeService } from 'src/decoding/imageDecodeService';
+import { ModelWorkerService } from 'src/abstractions/modelWorkerService';
 
 export default class ExtendedFileSupport extends Plugin {
 	settings: ExtendedFileSupportSettings;
 	imageDecode: ImageDecodeService;
+	models: ModelWorkerService;
 
 	async onload() {
 		await this.loadSettings();
 		this.addSettingTab(new ExtendedFileSupportSettingTab(this.app, this));
 		this.imageDecode = new ImageDecodeService(this);
+		this.models = new ModelWorkerService(() => this.imageDecode.getWorkerUrl());
 
 		const embedRegistry = this.app.embedRegistry as EmbedRegistry; 
 
@@ -32,6 +35,7 @@ export default class ExtendedFileSupport extends Plugin {
 	}
 
 	onunload() {
+		this.models.destroy();
 		this.imageDecode.destroy();
 
 		const embedRegistry = this.app.embedRegistry as EmbedRegistry;

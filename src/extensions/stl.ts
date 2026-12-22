@@ -1,31 +1,10 @@
 import { ThreeJSComponent, ThreeJSView } from "src/abstractions/threejsComponent";
-import { STLLoader } from "three/examples/jsm/Addons.js";
-import * as THREE from 'three';
 import { ExtensionComponent } from "src/extensionComponent";
 
 export const VIEW_TYPE_STL = "extended-file-support-STL";
 
 export class STLComponent extends ThreeJSComponent {
-	loadModel(resource: string, scene: THREE.Scene): void {
-		const loader = new STLLoader(this.createModelLoadingManager(scene));
-		loader.load(resource, (stl) => {
-			const material = new THREE.MeshPhongMaterial({ color: 0x808080, specular: 0x111111, shininess: 100 });
-
-			const model = new THREE.Mesh(stl, material);
-			model.receiveShadow = true;
-			model.castShadow = true;
-			
-			const group = new THREE.Group();
-			group.add(model);
-
-			group.rotateOnAxis(new THREE.Vector3(-1, 0, 0), Math.PI / 2)
-			
-			this.scaleGroup(group);
-			this.centerGroup(group);
-
-			this.addLoadedModel(scene, group);
-		})
-	}
+	protected readonly format = "stl";
 }
 
 export class STLView extends ThreeJSView<STLComponent> {

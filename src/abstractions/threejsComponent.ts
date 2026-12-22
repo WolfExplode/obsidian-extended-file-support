@@ -1,56 +1,20 @@
 import { AltTextParsed, ExtensionComponent } from "src/extensionComponent";
 import { ExtensionView } from "src/extensionView";
-import * as THREE from 'three';
-import { ModelRenderScheduler } from './modelRenderScheduler';
+import { ModelScene, type ModelFormat, type ModelOptions } from './modelScene';
+import type { ModelHandle } from './modelWorkerService';
 
 export const VIEW_TYPE_OBJ = "extended-file-support-obj";
 
 export abstract class ThreeJSComponent extends ExtensionComponent {
-	renderer?: THREE.WebGLRenderer;
-	scene?: THREE.Scene;
-	resizeObserver?: ResizeObserver;
-	spin: boolean;
-	camLookAt: THREE.Vector3;
-	camPos: THREE.Vector3;
-	private renderScheduler?: ModelRenderScheduler;
+	protected abstract readonly format: ModelFormat;
+	private spin: boolean;
+	private camLookAt: [number, number, number];
+	private camPos: [number, number, number];
+	private model?: ModelHandle;
+	private generation = 0;
+	private resizeObserver?: ResizeObserver;
 	private intersectionObserver?: IntersectionObserver;
 	private removeVisibilityListener?: () => void;
-
-	abstract loadModel(resource: string, scene: THREE.Scene): void;
-
-	protected createModelLoadingManager(scene: THREE.Scene): THREE.LoadingManager {
-		return new THREE.LoadingManager(() => {
-			// Texture loading can finish after the model callback, including with spin=false.
-			if (this.scene === scene) this.renderScheduler?.invalidate();
-		});
-	}
-
-	/** Ignore a loader completing for a closed view or an older file revision. */
-	protected addLoadedModel(scene: THREE.Scene, model: THREE.Object3D): void {
-		if (this.scene !== scene) {
-			this.disposeModel(model);
-			return;
-		}
-		scene.add(model);
-		this.renderScheduler?.invalidate();
-	}
-
-	private disposeModel(model: THREE.Object3D): void {
-		const geometries = new Set<THREE.BufferGeometry>();
-		const materials = new Set<THREE.Material>();
-		const textures = new Set<THREE.Texture>();
-		model.traverse(object => {
-			if (!(object instanceof THREE.Mesh)) return;
-			geometries.add(object.geometry);
-			for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
-				materials.add(material);
-				for (const value of Object.values(material)) if (value instanceof THREE.Texture) textures.add(value);
-			}
-		});
-		textures.forEach(texture => texture.dispose());
-		materials.forEach(material => material.dispose());
-		geometries.forEach(geometry => geometry.dispose());
-	}
 
 	parseLinkText(settings: AltTextParsed): void {
 		//#region spin
@@ -68,13 +32,13 @@ export abstract class ThreeJSComponent extends ExtensionComponent {
 		if (settings["camLookAt"]) {
 			const [x, y, z] = settings["camLookAt"].split(',');
 			if (Number(x) && Number(y) && Number(z)) {
-				this.camLookAt = new THREE.Vector3(Number(x), Number(y), Number(z));
+				this.camLookAt = [Number(x), Number(y), Number(z)];
 				camLookAtValid = true;
 			}
 		}
 
 		if (!camLookAtValid) {
-			this.camLookAt = new THREE.Vector3(0, 0, 0);
+			this.camLookAt = [0, 0, 0];
 		}
 		//#endregion camLookAt
 
@@ -83,130 +47,109 @@ export abstract class ThreeJSComponent extends ExtensionComponent {
 		if (settings["camPos"]) {
 			const [x, y, z] = settings["camPos"].split(',');
 			if (Number(x) && Number(y) && Number(z)) {
-				this.camPos = new THREE.Vector3(Number(x), Number(y), Number(z));
+				this.camPos = [Number(x), Number(y), Number(z)];
 				camPosValid = true;
 			}
 		}
 		
 		if (!camPosValid) {
-			this.camPos = new THREE.Vector3(1, 0.5, 1);
+			this.camPos = [1, 0.5, 1];
 		}
 		//#endregion camPos
 	}
 
 	async loadFile(): Promise<void> {
 		this.cleanup();
-		this.scene = new THREE.Scene();
-		const scene = this.scene;
+		await this.showModel(true);
+	}
+
+	private async showModel(inWorker: boolean): Promise<void> {
+		const generation = ++this.generation;
+		const isCurrent = () => this.generation === generation;
 		const doc = this.contentEl.ownerDocument;
 		const win = doc.defaultView as Window & typeof globalThis;
+		const getSize = () => {
+			// Subtract 1 to remove the scrollbar...
+			const width = Math.max(1, this.width ?? this.contentEl.innerWidth - 1);
+			return { width, height: Math.max(1, this.height ?? width) };
+		};
 
-		// Subtract 1 to remove the scrollbar...
-		let width = this.width ?? this.contentEl.innerWidth - 1;
-		width = width > 0 ? width : 1;
-		const height = Math.max(1, this.height ?? width);
-
-		this.renderer = new THREE.WebGLRenderer({ canvas: doc.createElement('canvas') });
-		this.renderer.setSize(width, height);
-		this.renderer.setClearColor(0x000000, 0); 
-
-		const camera = new THREE.PerspectiveCamera(75, width / height, 0.1, 1000 );
-		camera.position.set(this.camPos.x, this.camPos.y, this.camPos.z);
-		camera.lookAt(this.camLookAt);
-
-		const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
-		this.scene.add(ambientLight);
-
-		const directionalLight = new THREE.DirectionalLight(0xffffff, 0.7);
-        directionalLight.position.set(0, 5, 0); // Above the object
-        directionalLight.castShadow = true;
-        this.scene.add(directionalLight);
-
-		const resource = this.plugin.app.vault.getResourcePath(this.file);
+		const canvas = doc.createElement('canvas');
+		const { width, height } = getSize();
+		const setStyle = (width: number, height: number) => {
+			canvas.style.width = `${width}px`;
+			canvas.style.height = `${height}px`;
+		};
+		canvas.width = width;
+		canvas.height = height;
+		setStyle(width, height);
 
 		this.contentEl.empty();
 		this.contentEl.removeClass("extended-file-loading");
-		this.contentEl.append(this.renderer.domElement);
+		this.contentEl.append(canvas);
 
-		let angle = 0;
-		const radius = 1;
-
-		this.renderScheduler = new ModelRenderScheduler(
-			callback => win.requestAnimationFrame(callback),
-			id => win.cancelAnimationFrame(id),
-			() => {
-				if (this.scene && this.renderer) {
-					if (this.spin) {
-						angle += 0.01;
-						camera.position.x = radius * Math.cos(angle);
-						camera.position.z = radius * Math.sin(angle);
-						camera.lookAt(this.camLookAt);
-					}
-					this.renderer.render(this.scene, camera);
-				}
-			},
-			() => this.spin,
-		);
+		const options: ModelOptions = {
+			url: this.plugin.app.vault.getResourcePath(this.file),
+			format: this.format,
+			width, height,
+			spin: this.spin,
+			camPos: this.camPos,
+			camLookAt: this.camLookAt,
+		};
+		let model: ModelHandle | null = null;
+		if (inWorker) {
+			try {
+				model = await this.plugin.models.create(canvas, options, () => {
+					if (!isCurrent()) return;
+					this.cleanup();
+					void this.showModel(false);
+				});
+			} catch (error) {
+				console.warn("Extended File Support: 3D worker unavailable.", error);
+			}
+			if (!isCurrent()) {
+				model?.dispose();
+				return;
+			}
+		}
+		const handle = model ?? new ModelScene(canvas, options, win);
+		this.model = handle;
 
 		let intersecting = false;
-		const updateVisibility = () => this.renderScheduler?.setVisible(
-			intersecting && doc.visibilityState === 'visible',
-		);
+		let visible = false;
+		const updateVisibility = () => {
+			const next = intersecting && doc.visibilityState === 'visible';
+			if (next !== visible) handle.setVisible(visible = next);
+		};
 		this.intersectionObserver = new win.IntersectionObserver(entries => {
 			intersecting = entries.some(entry => entry.isIntersecting && entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0);
 			updateVisibility();
 		});
-		this.intersectionObserver.observe(this.renderer.domElement);
+		this.intersectionObserver.observe(canvas);
 		doc.addEventListener('visibilitychange', updateVisibility);
 		this.removeVisibilityListener = () => doc.removeEventListener('visibilitychange', updateVisibility);
 
+		let current = { width, height };
 		this.resizeObserver = new win.ResizeObserver(() => {
-			if (!this.width) {
-				const width = Math.max(1, this.contentEl.innerWidth - 1);
-				const height = Math.max(1, this.height ?? width);
-				this.renderer?.setSize(width, height);
-				camera.aspect = width / height;
-			}
-			camera.updateProjectionMatrix();
-			this.renderScheduler?.invalidate();
+			const next = getSize();
+			if (next.width === current.width && next.height === current.height) return;
+			current = next;
+			setStyle(next.width, next.height);
+			handle.resize(next.width, next.height);
 		});
-
 		this.resizeObserver.observe(this.contentEl);
-		this.loadModel(resource, scene);
 	}
 
 	cleanup(): void {
-		this.renderScheduler?.dispose();
-		this.renderScheduler = undefined;
+		this.generation++;
 		this.intersectionObserver?.disconnect();
 		this.intersectionObserver = undefined;
 		this.removeVisibilityListener?.();
 		this.removeVisibilityListener = undefined;
-		this.renderer?.dispose();
-		this.renderer = undefined;
-
-		if (this.scene) this.disposeModel(this.scene);
-		this.scene = undefined;
-
-		if (this.resizeObserver) {
-			this.resizeObserver.disconnect();
-			this.resizeObserver = undefined;
-		}
-	}
-
-	protected scaleGroup(group: THREE.Group) {
-		const size_box = new THREE.Box3().setFromObject(group);
-		const size = size_box.getSize(new THREE.Vector3());
-		
-		const scale_ratio = 1 / Math.max(size.x, size.y, size.z);
-		group.scale.set(scale_ratio, scale_ratio, scale_ratio);
-	}
-
-	protected centerGroup(group: THREE.Group) {
-		const center_box = new THREE.Box3().setFromObject(group);
-		const center = center_box.getCenter(new THREE.Vector3());
-
-		group.position.sub(center);
+		this.resizeObserver?.disconnect();
+		this.resizeObserver = undefined;
+		this.model?.dispose();
+		this.model = undefined;
 	}
 }
 

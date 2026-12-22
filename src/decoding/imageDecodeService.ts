@@ -1,14 +1,14 @@
 import { Plugin } from "obsidian";
-import { DecodedImage } from "src/decoding/decodedImage";
-import { DecodeFormat, DecodeRequest, DecodeResponse } from "src/worker/decodeWorker";
+import { loadImage, type DecodeFormat } from "src/decoding/decoders";
+import type { DecodeRequest, DecodeResponse } from "src/worker/decodeWorker";
 
 // Thrown when the worker infrastructure itself (reading worker.js, constructing a Worker) fails,
-// as opposed to a legitimate decode error for a specific file. Callers can use this to decide
-// whether falling back to a main-thread decode makes sense.
-export class WorkerInfraError extends Error { }
+// as opposed to a legitimate decode error for a specific file. Only then is it worth decoding
+// on the main thread instead.
+class WorkerInfraError extends Error { }
 
 interface PendingRequest {
-	resolve: (result: DecodedImage) => void;
+	resolve: (result: ImageBitmap) => void;
 	reject: (error: Error) => void;
 }
 
@@ -23,29 +23,37 @@ interface PoolWorker {
 
 export class ImageDecodeService {
 	private pool: PoolWorker[] = [];
-	private workerUrl?: string;
+	private workerUrl?: Promise<string>;
 	private nextId = 0;
 	private readonly pending = new Map<number, PendingRequest>();
 	private initPromise?: Promise<PoolWorker[]>;
 
 	constructor(private readonly plugin: Plugin) { }
 
-	async decode(format: DecodeFormat, buffer: ArrayBuffer): Promise<DecodedImage> {
+	async decode(format: DecodeFormat, url: string): Promise<ImageBitmap> {
+		try {
+			return await this.decodeInWorker(format, url);
+		} catch (err) {
+			if (!(err instanceof WorkerInfraError)) throw err;
+			console.warn(`Extended File Support: worker unavailable, decoding ${format} on main thread instead.`, err);
+			return loadImage(format, url);
+		}
+	}
+
+	private async decodeInWorker(format: DecodeFormat, url: string): Promise<ImageBitmap> {
 		const pool = await this.getPool();
 		const poolWorker = pool.reduce((least, current) => current.inFlight < least.inFlight ? current : least);
 		const id = this.nextId++;
 
 		poolWorker.inFlight++;
 
-		return new Promise<DecodedImage>((resolve, reject) => {
+		return new Promise<ImageBitmap>((resolve, reject) => {
 			this.pending.set(id, {
 				resolve: (result) => { poolWorker.inFlight--; resolve(result); },
 				reject: (err) => { poolWorker.inFlight--; reject(err); },
 			});
 
-			// Structured-clone (not transfer) the input buffer: on infra failure the caller may
-			// still want to fall back to a main-thread decode using the same buffer.
-			const request: DecodeRequest = { id, format, buffer };
+			const request: DecodeRequest = { id, format, url };
 			poolWorker.worker.postMessage(request);
 		});
 	}
@@ -63,16 +71,21 @@ export class ImageDecodeService {
 		return this.initPromise;
 	}
 
+	/** The script shared by all of the plugin's workers. */
+	getWorkerUrl(): Promise<string> {
+		return this.workerUrl ??= (async () => {
+			const dir = this.plugin.manifest.dir;
+			if (!dir) throw new Error("Plugin directory unavailable");
+
+			const source = await this.plugin.app.vault.adapter.read(`${dir}/worker.js`);
+			return URL.createObjectURL(new Blob([source], { type: "application/javascript" }));
+		})();
+	}
+
 	private async createPool(): Promise<PoolWorker[]> {
-		const dir = this.plugin.manifest.dir;
-		if (!dir) throw new Error("Plugin directory unavailable");
-
-		const source = await this.plugin.app.vault.adapter.read(`${dir}/worker.js`);
-		const blob = new Blob([source], { type: "application/javascript" });
-		this.workerUrl = URL.createObjectURL(blob);
-
+		const url = await this.getWorkerUrl();
 		const size = Math.max(1, Math.min(MAX_POOL_SIZE, navigator.hardwareConcurrency || 1));
-		this.pool = Array.from({ length: size }, () => this.createWorker(this.workerUrl!));
+		this.pool = Array.from({ length: size }, () => this.createWorker(url));
 		return this.pool;
 	}
 
@@ -89,7 +102,7 @@ export class ImageDecodeService {
 			if ("error" in response) {
 				pending.reject(new Error(response.error));
 			} else {
-				pending.resolve({ width: response.width, height: response.height, rgba: new Uint8ClampedArray(response.rgba) });
+				pending.resolve(response.bitmap);
 			}
 		};
 
@@ -111,7 +124,7 @@ export class ImageDecodeService {
 		this.initPromise = undefined;
 
 		if (this.workerUrl) {
-			URL.revokeObjectURL(this.workerUrl);
+			this.workerUrl.then(url => URL.revokeObjectURL(url), () => { });
 			this.workerUrl = undefined;
 		}
 
