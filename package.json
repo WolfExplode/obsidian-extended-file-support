@@ -4,7 +4,7 @@
 	"description": "Extended file support for Obsidian",
 	"main": "main.js",
 	"scripts": {
-		"test": "node --test tests/model-render.test.mjs",
+		"test": "node --test tests/model-render.test.mjs tests/pur-preview.test.mjs",
 		"postinstall": "patch-package",
 		"dev": "node esbuild.config.mjs",
 		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
