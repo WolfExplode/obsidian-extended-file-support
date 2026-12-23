@@ -27,6 +27,7 @@ The file types that are currently supported are:
 - `.exr` (OpenEXR HDR images)
 - `.hdr` (Radiance HDR images)
 - `.jfif` (JPEG File Interchange Format images)
+- `.jxl` (JPEG XL, shows the first frame of an animation)
 - `.dds` (DirectDraw Surface textures, uncompressed and DXT1/3/5 compressed)
 - `.pur` (PureRef, shows the composite preview image)
 - `.gltf`, `.glb` (3D scene format)

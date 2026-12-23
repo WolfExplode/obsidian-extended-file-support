@@ -239,6 +239,17 @@ class ExtendedFileSupportSettingTab extends PluginSettingTab {
 				}));
 
 		new Setting(containerEl)
+			.setName(".jxl")
+			.setDesc("JPEG XL images. Shows the first frame of an animation.")
+			.addToggle(toggle => toggle
+				.setValue(this.plugin.settings.jxl)
+				.onChange(async (value) => {
+					this.plugin.settings.jxl = value;
+					await this.plugin.saveSettings();
+					this.plugin.toggleExtension("jxl", value);
+				}));
+
+		new Setting(containerEl)
 			.setName("3D formats")
 			.setHeading();
 

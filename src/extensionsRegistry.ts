@@ -15,6 +15,7 @@ import { HDRComponent, HDRView, VIEW_TYPE_HDR } from "./extensions/hdr"
 import { FBXComponent, FBXView, VIEW_TYPE_FBX } from "./extensions/fbx"
 import { PURComponent, PURView, VIEW_TYPE_PUR } from "./extensions/pur"
 import { JFIFComponent, JFIFView, VIEW_TYPE_JFIF } from "./extensions/jfif"
+import { JXLComponent, JXLView, VIEW_TYPE_JXL } from "./extensions/jxl"
 
 export type Extension = {
 	types: string[],
@@ -40,4 +41,5 @@ export const EXTENSION_REGISTRY: Extension[] = [
 	{ types: ["fbx"], view_type: VIEW_TYPE_FBX, view: FBXView, component: FBXComponent },
 	{ types: ["pur"], view_type: VIEW_TYPE_PUR, view: PURView, component: PURComponent },
 	{ types: ["jfif"], view_type: VIEW_TYPE_JFIF, view: JFIFView, component: JFIFComponent },
+	{ types: ["jxl"], view_type: VIEW_TYPE_JXL, view: JXLView, component: JXLComponent },
 ]

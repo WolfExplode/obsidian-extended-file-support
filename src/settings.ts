@@ -11,6 +11,7 @@ export interface ExtendedFileSupportSettings {
 	dds: boolean;
 	hdr: boolean;
 	jfif: boolean;
+	jxl: boolean;
 	pur: boolean;
 
 	// 3D objects
@@ -35,6 +36,7 @@ export const DEFAULT_SETTINGS: ExtendedFileSupportSettings = {
 	dds: true,
 	hdr: true,
 	jfif: true,
+	jxl: true,
 	pur: true,
 
 	animate_3d_objects: true,
