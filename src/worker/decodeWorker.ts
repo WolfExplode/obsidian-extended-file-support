@@ -1,5 +1,4 @@
 import { loadImage, type DecodeFormat } from "src/decoding/decoders";
-import { handleModelRequest } from "./modelWorker";
 import type { ModelRequest } from "./modelMessages";
 
 export interface DecodeRequest {
@@ -19,7 +18,7 @@ declare const self: {
 
 self.onmessage = async ({ data }) => {
 	if ("model" in data) {
-		handleModelRequest(data);
+		(await import("./modelWorker")).handleModelRequest(data);
 		return;
 	}
 	const { id, format, url } = data;

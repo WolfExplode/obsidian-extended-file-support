@@ -1,6 +1,6 @@
 import { AltTextParsed, ExtensionComponent } from "src/extensionComponent";
 import { ExtensionView } from "src/extensionView";
-import { ModelScene, type ModelFormat, type ModelOptions } from './modelScene';
+import type { ModelFormat, ModelOptions } from './modelScene';
 import type { ModelHandle } from './modelWorkerService';
 
 export const VIEW_TYPE_OBJ = "extended-file-support-obj";
@@ -112,7 +112,14 @@ export abstract class ThreeJSComponent extends ExtensionComponent {
 				return;
 			}
 		}
-		const handle = model ?? new ModelScene(canvas, options, win);
+		let handle: ModelHandle;
+		if (model) {
+			handle = model;
+		} else {
+			const { ModelScene } = await import('./modelScene');
+			if (!isCurrent()) return;
+			handle = new ModelScene(canvas, options, win);
+		}
 		this.model = handle;
 
 		let intersecting = false;

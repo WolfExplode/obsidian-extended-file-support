@@ -3,7 +3,7 @@ import { ExtensionView } from "src/extensionView";
 
 import initSqlJs from 'sql.js'
 // @ts-ignore
-import wasmBinary from '../../node_modules/sql.js/dist/sql-wasm.wasm';
+import loadWasm from '../../node_modules/sql.js/dist/sql-wasm.wasm';
 
 export const VIEW_TYPE_CLIP = "extended-file-support-clip";
 
@@ -17,7 +17,7 @@ export class CLIPComponent extends ExtensionComponent {
         if (!this.sql) {
             try{
                 this.sql = await initSqlJs({
-                    wasmBinary: wasmBinary
+                    wasmBinary: await loadWasm()
                 });
             } catch (error) {
                 console.error('Failed to load sql.js WebAssembly file required to read .clip files.', error);

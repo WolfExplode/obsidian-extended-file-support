@@ -1,117 +1,87 @@
-import { DDSLoader } from "three/examples/jsm/Addons.js";
+import { DDSLoader } from "three/examples/jsm/loaders/DDSLoader.js";
 import { RGBAFormat, RGBA_S3TC_DXT3_Format, RGBA_S3TC_DXT5_Format, RGB_S3TC_DXT1_Format } from "three";
 import { DecodedImage } from "src/decoding/decodedImage";
 
-type RGBA = [number, number, number, number];
-
-function rgb565ToRgb(value: number): [number, number, number] {
-	const r = ((value >> 11) & 0x1f) * 255 / 31;
-	const g = ((value >> 5) & 0x3f) * 255 / 63;
-	const b = (value & 0x1f) * 255 / 31;
-	return [r, g, b];
-}
-
-function buildColorPalette(c0: number, c1: number, isDXT1: boolean): RGBA[] {
-	const [r0, g0, b0] = rgb565ToRgb(c0);
-	const [r1, g1, b1] = rgb565ToRgb(c1);
-	const colors: RGBA[] = [
-		[r0, g0, b0, 255],
-		[r1, g1, b1, 255],
-	];
-
-	// BC2/BC3 (DXT3/DXT5) always use the 4-color interpolation, since alpha is stored separately.
-	// BC1 (DXT1) switches to punch-through transparency when c0 <= c1.
-	if (!isDXT1 || c0 > c1) {
-		colors.push([(2 * r0 + r1) / 3, (2 * g0 + g1) / 3, (2 * b0 + b1) / 3, 255]);
-		colors.push([(r0 + 2 * r1) / 3, (g0 + 2 * g1) / 3, (b0 + 2 * b1) / 3, 255]);
-	} else {
-		colors.push([(r0 + r1) / 2, (g0 + g1) / 2, (b0 + b1) / 2, 255]);
-		colors.push([0, 0, 0, 0]);
-	}
-
-	return colors;
-}
-
+/** Decodes a DXT image a block of 4x4 pixels at a time. */
 function decodeDXTMip(data: Uint8Array, width: number, height: number, format: number): Uint8ClampedArray<ArrayBuffer> {
 	const out = new Uint8ClampedArray(width * height * 4);
 
 	const isDXT1 = format === RGB_S3TC_DXT1_Format;
 	const isDXT3 = format === RGBA_S3TC_DXT3_Format;
-	const blockSize = isDXT1 ? 8 : 16;
 
 	const blockCountX = Math.ceil(width / 4);
 	const blockCountY = Math.ceil(height / 4);
+
+	// Reused for every block. Clamped, so that they round the way `out` does.
+	const colors = new Uint8ClampedArray(16);
+	const alphaValues = new Uint8Array(8);
+	const alpha = new Uint8Array(16).fill(255);
 
 	let offset = 0;
 
 	for (let by = 0; by < blockCountY; by++) {
 		for (let bx = 0; bx < blockCountX; bx++) {
-			const alphaBlockOffset = offset;
-			const colorBlockOffset = offset + (isDXT1 ? 0 : 8);
-
-			const alpha = new Uint8Array(16).fill(255);
-
 			if (isDXT3) {
 				for (let i = 0; i < 16; i++) {
-					const byte = data[alphaBlockOffset + (i >> 1)];
-					const nibble = (i & 1) ? (byte >> 4) : (byte & 0xf);
-					alpha[i] = nibble * 17;
+					const byte = data[offset + (i >> 1)];
+					alpha[i] = ((i & 1) ? (byte >> 4) : (byte & 0xf)) * 17;
 				}
+				offset += 8;
 			} else if (!isDXT1) {
 				// DXT5
-				const a0 = data[alphaBlockOffset];
-				const a1 = data[alphaBlockOffset + 1];
-				const alphaValues = [a0, a1];
+				const a0 = data[offset];
+				const a1 = data[offset + 1];
+				alphaValues[0] = a0;
+				alphaValues[1] = a1;
 
 				if (a0 > a1) {
-					for (let i = 1; i <= 6; i++) alphaValues.push(Math.round(((7 - i) * a0 + i * a1) / 7));
+					for (let i = 1; i <= 6; i++) alphaValues[i + 1] = Math.round(((7 - i) * a0 + i * a1) / 7);
 				} else {
-					for (let i = 1; i <= 4; i++) alphaValues.push(Math.round(((5 - i) * a0 + i * a1) / 5));
-					alphaValues.push(0);
-					alphaValues.push(255);
+					for (let i = 1; i <= 4; i++) alphaValues[i + 1] = Math.round(((5 - i) * a0 + i * a1) / 5);
+					alphaValues[6] = 0;
+					alphaValues[7] = 255;
 				}
 
-				let bits = data[alphaBlockOffset + 2] | (data[alphaBlockOffset + 3] << 8) | (data[alphaBlockOffset + 4] << 16);
-				for (let i = 0; i < 8; i++) {
-					alpha[i] = alphaValues[bits & 0x7];
-					bits >>= 3;
+				for (let half = 0; half < 2; half++) {
+					const at = offset + 2 + half * 3;
+					const bits = data[at] | (data[at + 1] << 8) | (data[at + 2] << 16);
+					for (let i = 0; i < 8; i++) alpha[half * 8 + i] = alphaValues[(bits >> (i * 3)) & 0x7];
 				}
+				offset += 8;
+			}
 
-				let bits2 = data[alphaBlockOffset + 5] | (data[alphaBlockOffset + 6] << 8) | (data[alphaBlockOffset + 7] << 16);
-				for (let i = 8; i < 16; i++) {
-					alpha[i] = alphaValues[bits2 & 0x7];
-					bits2 >>= 3;
+			const c0 = data[offset] | (data[offset + 1] << 8);
+			const c1 = data[offset + 2] | (data[offset + 3] << 8);
+			const r0 = (c0 >> 11) * 255 / 31, g0 = ((c0 >> 5) & 0x3f) * 255 / 63, b0 = (c0 & 0x1f) * 255 / 31;
+			const r1 = (c1 >> 11) * 255 / 31, g1 = ((c1 >> 5) & 0x3f) * 255 / 63, b1 = (c1 & 0x1f) * 255 / 31;
+			colors[0] = r0; colors[1] = g0; colors[2] = b0; colors[3] = 255;
+			colors[4] = r1; colors[5] = g1; colors[6] = b1; colors[7] = 255;
+
+			// BC2/BC3 (DXT3/DXT5) always use the 4-color interpolation, since alpha is stored separately.
+			// BC1 (DXT1) switches to punch-through transparency when c0 <= c1.
+			if (!isDXT1 || c0 > c1) {
+				colors[8] = (2 * r0 + r1) / 3; colors[9] = (2 * g0 + g1) / 3; colors[10] = (2 * b0 + b1) / 3; colors[11] = 255;
+				colors[12] = (r0 + 2 * r1) / 3; colors[13] = (g0 + 2 * g1) / 3; colors[14] = (b0 + 2 * b1) / 3; colors[15] = 255;
+			} else {
+				colors[8] = (r0 + r1) / 2; colors[9] = (g0 + g1) / 2; colors[10] = (b0 + b1) / 2; colors[11] = 255;
+				colors[12] = colors[13] = colors[14] = colors[15] = 0;
+			}
+
+			const rows = Math.min(4, height - by * 4);
+			const columns = Math.min(4, width - bx * 4);
+			for (let py = 0; py < rows; py++) {
+				const indexBits = data[offset + 4 + py];
+				let outOffset = ((by * 4 + py) * width + bx * 4) * 4;
+				for (let px = 0; px < columns; px++, outOffset += 4) {
+					const color = ((indexBits >> (px * 2)) & 0x3) * 4;
+					out[outOffset] = colors[color];
+					out[outOffset + 1] = colors[color + 1];
+					out[outOffset + 2] = colors[color + 2];
+					out[outOffset + 3] = isDXT1 ? colors[color + 3] : alpha[py * 4 + px];
 				}
 			}
 
-			const c0 = data[colorBlockOffset] | (data[colorBlockOffset + 1] << 8);
-			const c1 = data[colorBlockOffset + 2] | (data[colorBlockOffset + 3] << 8);
-			const colors = buildColorPalette(c0, c1, isDXT1);
-
-			const indexBits = data[colorBlockOffset + 4]
-				| (data[colorBlockOffset + 5] << 8)
-				| (data[colorBlockOffset + 6] << 16)
-				| (data[colorBlockOffset + 7] << 24);
-
-			for (let py = 0; py < 4; py++) {
-				for (let px = 0; px < 4; px++) {
-					const x = bx * 4 + px;
-					const y = by * 4 + py;
-					if (x >= width || y >= height) continue;
-
-					const pixelIndex = py * 4 + px;
-					const colorIndex = (indexBits >>> (pixelIndex * 2)) & 0x3;
-					const color = colors[colorIndex];
-
-					const outOffset = (y * width + x) * 4;
-					out[outOffset] = color[0];
-					out[outOffset + 1] = color[1];
-					out[outOffset + 2] = color[2];
-					out[outOffset + 3] = isDXT1 ? color[3] : alpha[pixelIndex];
-				}
-			}
-
-			offset += blockSize;
+			offset += 8;
 		}
 	}
 

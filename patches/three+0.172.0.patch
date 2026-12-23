@@ -1,0 +1,90 @@
+diff --git a/node_modules/three/examples/jsm/loaders/EXRLoader.js b/node_modules/three/examples/jsm/loaders/EXRLoader.js
+index 8ec2330..4eada4d 100644
+--- a/node_modules/three/examples/jsm/loaders/EXRLoader.js
++++ b/node_modules/three/examples/jsm/loaders/EXRLoader.js
+@@ -880,6 +880,25 @@ class EXRLoader extends DataTextureLoader {
+ 					if ( blockx == numBlocksX - 1 )
+ 						maxX = leftoverX;
+ 
++					// A block of one flat color: transform a single pixel and repeat it.
++					// Rounds to 32 bits where the arrays below would, so the result is equal.
++					const ac = currAcComp.value;
++					if ( acBuffer[ ac ] === 0xff00 && acBuffer[ ac + 1 ] === 0xff00 && acBuffer[ ac + 2 ] === 0xff00 ) {
++
++						currAcComp.value += 3;
++
++						const flat = flatDct( dcBuffer[ currDcComp[ 0 ] ++ ] );
++						const cb = flatDct( dcBuffer[ currDcComp[ 1 ] ++ ] );
++						const cr = flatDct( dcBuffer[ currDcComp[ 2 ] ++ ] );
++						const from = blockx * 64;
++
++						rowBlock[ 0 ].fill( DataUtils.toHalfFloat( toLinear( Math.fround( flat + 1.5747 * cr ) ) ), from, from + 64 );
++						rowBlock[ 1 ].fill( DataUtils.toHalfFloat( toLinear( Math.fround( flat - 0.1873 * cb - 0.4682 * cr ) ) ), from, from + 64 );
++						rowBlock[ 2 ].fill( DataUtils.toHalfFloat( toLinear( Math.fround( flat + 1.8556 * cb ) ) ), from, from + 64 );
++						continue;
++
++					}
++
+ 					for ( let comp = 0; comp < numComp; ++ comp ) {
+ 
+ 						halfZigBlock[ comp ].fill( 0 );
+@@ -904,7 +923,7 @@ class EXRLoader extends DataTextureLoader {
+ 
+ 					for ( let comp = 0; comp < numComp; ++ comp ) {
+ 
+-						convertToHalf( dctData[ comp ], rowBlock[ comp ], blockx * 64 );
++						convertToHalf( dctData[ comp ], rowBlock[ comp ], blockx * 64, dctData[ 0 ], rowBlock[ 0 ] );
+ 
+ 					}
+ 
+@@ -995,6 +1014,13 @@ class EXRLoader extends DataTextureLoader {
+ 
+ 		}
+ 
++		function flatDct( half ) {
++
++			const a = 0.5 * Math.cos( 3.14159 / 4.0 );
++			return Math.fround( a * Math.fround( a * decodeFloat16( half ) ) );
++
++		}
++
+ 		function unRleAC( currAcComp, acBuffer, halfZigBlock ) {
+ 
+ 			let acValue;
+@@ -1204,11 +1230,12 @@ class EXRLoader extends DataTextureLoader {
+ 
+ 		}
+ 
+-		function convertToHalf( src, dst, idx ) {
++		// Gray pixels have equal channels: those take the first channel's result.
++		function convertToHalf( src, dst, idx, first, firstDst ) {
+ 
+ 			for ( let i = 0; i < 64; ++ i ) {
+ 
+-				dst[ idx + i ] = DataUtils.toHalfFloat( toLinear( src[ i ] ) );
++				dst[ idx + i ] = src !== first && src[ i ] === first[ i ] ? firstDst[ idx + i ] : DataUtils.toHalfFloat( toLinear( src[ i ] ) );
+ 
+ 			}
+ 
+@@ -2181,6 +2208,21 @@ class EXRLoader extends DataTextureLoader {
+ 
+ 						if ( cOff === undefined ) continue;
+ 
++						if ( EXRDecoder.getter === parseUint16 ) {
++
++							const { byteArray, columns, outputChannels } = EXRDecoder;
++							let outIndex = outLineOffset + cOff;
++							for ( let byte = lineOffset + lOff, end = byte + columns * INT16_SIZE; byte < end; byte += INT16_SIZE ) {
++
++								byteArray[ outIndex ] = viewer.getUint16( byte, true );
++								outIndex += outputChannels;
++
++							}
++
++							continue;
++
++						}
++
+ 						tmpOffset.value = lineOffset + lOff;
+ 
+ 						for ( let x = 0; x < EXRDecoder.columns; x ++ ) {

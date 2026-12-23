@@ -1,5 +1,8 @@
 import * as THREE from 'three';
-import { FBXLoader, GLTFLoader, OBJLoader, STLLoader } from "three/examples/jsm/Addons.js";
+import { FBXLoader } from "three/examples/jsm/loaders/FBXLoader.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
+import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { ModelRenderScheduler } from "./modelRenderScheduler";
 
 export type ModelFormat = "fbx" | "glb" | "obj" | "stl";

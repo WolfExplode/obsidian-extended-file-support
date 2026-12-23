@@ -1,4 +1,4 @@
-import { RGBELoader } from "three/examples/jsm/Addons.js";
+import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
 import { FloatType } from "three";
 import { tonemapLinearFloatToRGBA } from "src/abstractions/hdrTonemap";
 import { DecodedImage } from "src/decoding/decodedImage";
